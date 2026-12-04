@@ -59,23 +59,22 @@ class CameraManager:
     def run(self) -> None:
         self._install_signal_handlers()
         self._dispatcher.start()
-        for source, _pipeline in self._voice_workers:
+        for source, pipeline in self._voice_workers:
             source.start()
+            t = threading.Thread(
+                target=self._voice_loop,
+                args=(pipeline,),
+                name=f"voice-{pipeline.checkpoint_id}",
+                daemon=True,
+            )
+            t.start()
+            self._threads.append(t)
         for source, _pipeline in self._thermal_workers:
             source.start()
         for rt in self._runtimes:
             rt.source.start()
             t = threading.Thread(target=self._camera_loop, args=(rt,),
                                  name=f"cam-{rt.source.camera_id}", daemon=True)
-            t.start()
-            self._threads.append(t)
-        for source, pipeline in self._voice_workers:
-            t = threading.Thread(
-                target=self._voice_loop,
-                args=(source, pipeline),
-                name=f"voice-{source.checkpoint_id}",
-                daemon=True,
-            )
             t.start()
             self._threads.append(t)
         for source, pipeline in self._thermal_workers:
@@ -139,9 +138,28 @@ class CameraManager:
                 self._board[cam] = out
                 self._last_ok[cam] = time.monotonic()
 
-    def _voice_loop(self, source, pipeline) -> None:
+    def _voice_loop(self, pipeline) -> None:
+        last_beat = time.monotonic()
+        last_error = -_ERROR_LOG_INTERVAL_S
         while not self._stop.is_set():
-            pipeline.tick()
+            try:
+                pipeline.tick()
+            except Exception:
+                now = time.monotonic()
+                if now - last_error >= _ERROR_LOG_INTERVAL_S:
+                    log.exception(
+                        "[%s] voice processing failed", pipeline.checkpoint_id
+                    )
+                    last_error = now
+            now = time.monotonic()
+            if now - last_beat >= 10.0:
+                log.info(
+                    "[%s] voice heartbeat: %s",
+                    pipeline.checkpoint_id,
+                    pipeline.stats(),
+                )
+                last_beat = now
+            self._stop.wait(0.01)
 
     def _thermal_loop(self, source, pipeline) -> None:
         while not self._stop.is_set():

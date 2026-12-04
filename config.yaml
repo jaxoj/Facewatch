@@ -14,6 +14,10 @@ voice_analyzer:
   model_name: speechbrain/spkrec-ecapa-voxceleb
   model_dir: data/models/ecapa
   device: cpu
+  sample_rate: 16000
+  vad_energy_db: -45.0
+  min_duration_s: 0.3
+  max_duration_s: 6.0
 
 voice_matching:
   threshold: 0.55
@@ -38,7 +42,7 @@ geofencing:
       polygon: [[0.15, 0.55], [0.85, 0.55], [0.85, 1.0], [0.15, 1.0]]
 
 thermal:
-  enabled: true
+  enabled: false
   threshold_c: 30.0
   min_blob_px: 600
   max_blob_px: 150000

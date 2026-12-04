@@ -16,6 +16,10 @@ voice_analyzer:
   model_name: speechbrain/spkrec-ecapa-voxceleb
   model_dir: data/models/ecapa
   device: cpu
+  sample_rate: 16000
+  min_duration_s: 1.0
+  max_duration_s: 6.0
+  vad_energy_db: -50.0
 
 voice_matching:
   threshold: 0.55

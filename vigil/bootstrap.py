@@ -115,6 +115,7 @@ def build_manager(cfg: AppConfig) -> CameraManager:
                 voice_matcher,
                 dispatcher,
                 correlator,
+                Cooldown(cfg.confirmation.cooldown_s),
             )
             voice_workers.append((
                 mic,
