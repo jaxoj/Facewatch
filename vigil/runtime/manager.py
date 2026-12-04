@@ -35,14 +35,17 @@ class CameraManager:
                  matcher: Matcher, display: bool = True, reload_interval_s: float = 60.0,
                  voice_workers: list[tuple] | None = None,
                  thermal_workers: list[tuple] | None = None,
-                 voice_matcher: Matcher | None = None):
-        if not runtimes:
-            raise ValueError("At least one camera is required")
+                 voice_matcher: Matcher | None = None,
+                 correlator=None):
         self._runtimes = runtimes
+        self.runtimes = runtimes
         self._dispatcher, self._matcher = dispatcher, matcher
+        self._correlator = correlator
         self._voice_matcher = voice_matcher
         self._voice_workers = voice_workers or []
         self._thermal_workers = thermal_workers or []
+        self.voice_workers = self._voice_workers
+        self.thermal_workers = self._thermal_workers
         self._display, self._reload_s = display, reload_interval_s
         self._stop = threading.Event()
         self._stopped = False
@@ -156,7 +159,8 @@ class CameraManager:
     def _reload_loop(self) -> None:
         while not self._stop.wait(self._reload_s):
             try:
-                self._matcher.reload()
+                if self._matcher is not None:
+                    self._matcher.reload()
                 if self._voice_matcher is not None:
                     self._voice_matcher.reload()
             except Exception:

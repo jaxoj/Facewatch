@@ -19,7 +19,11 @@ dependencies = [
 gpu = ["onnxruntime-gpu>=1.16", "opencv-python-headless>=4.8"]
 faiss = ["faiss-cpu>=1.7"]
 voice = ["sounddevice>=0.4", "speechbrain>=1.0", "librosa>=0.10"]
-dev = ["pytest>=7.0"]
+dev = [
+    "pytest>=8",
+    "pytest-timeout>=2.3",
+    "ruff>=0.5",
+]
 
 
 [project.scripts]

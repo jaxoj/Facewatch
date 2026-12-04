@@ -1,6 +1,13 @@
+import argparse
+import inspect
+import sqlite3
+
+import numpy as np
 import pytest
 
-from vigil.cli import main
+import vigil.cli as cli_mod
+from vigil.cli import _parser, main
+from vigil.domain import VoiceEmbedding, VoiceWatchlistEntry
 
 
 def test_config_error_returns_1(tmp_path):
@@ -48,3 +55,141 @@ def test_enroll_existing_id_returns_1(tmp_path, monkeypatch):
     rc = main(["--config", str(cfg), "enroll", "--id", "x",
                "--name", "Y", str(img)])
     assert rc == 1
+
+
+def test_every_registered_subcommand_has_a_dispatch_branch():
+    source = inspect.getsource(cli_mod._dispatch)
+    parser = _parser()
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for name in action.choices:
+                assert f'"{name}"' in source or f"'{name}'" in source
+
+
+def test_enroll_voice_writes_to_db(tmp_path, monkeypatch):
+    class FakeAnalyzer:
+        def embed(self, samples, sample_rate):
+            vector = np.ones(192, dtype=np.float32)
+            return VoiceEmbedding(
+                vector / np.linalg.norm(vector), 2.0, sample_rate
+            )
+
+    monkeypatch.setattr(
+        "vigil.voice.analyzer.SpeechBrainVoiceAnalyzer",
+        lambda cfg: FakeAnalyzer(),
+    )
+    monkeypatch.setattr(
+        "vigil.voice.enrollment._load_wav",
+        lambda path: (np.zeros(32000, dtype=np.float32), 16000),
+    )
+
+    db = tmp_path / "watchlist.db"
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        f"voice_watchlist:\n  db_path: {db}\n"
+        "voice_analyzer:\n  sample_rate: 16000\n"
+    )
+
+    rc = cli_mod.main([
+        "--config", str(cfg), "enroll-voice",
+        "--id", "01", "--name", "Jane Doe", "fake.wav",
+    ])
+    assert rc == 0
+
+    rows = sqlite3.connect(db).execute(
+        "SELECT id, name FROM voice_watchlist"
+    ).fetchall()
+    assert rows == [("01", "Jane Doe")]
+
+
+def test_list_voices_reads_enrolled_rows(tmp_path, capsys):
+    from vigil.storage.sqlite import SQLiteVoiceRepository
+
+    db = tmp_path / "watchlist.db"
+    repo = SQLiteVoiceRepository(str(db))
+    vector = np.ones(192, dtype=np.float32)
+    repo.add(
+        VoiceWatchlistEntry(
+            "01",
+            "Jane Doe",
+            vector / np.linalg.norm(vector),
+        )
+    )
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(f"voice_watchlist:\n  db_path: {db}\n")
+
+    rc = cli_mod.main(["--config", str(cfg), "list-voices"])
+    assert rc == 0
+    output = capsys.readouterr().out
+    assert "01" in output
+    assert "Jane Doe" in output
+
+
+def test_remove_voice_deletes_row(tmp_path, capsys):
+    from vigil.storage.sqlite import SQLiteVoiceRepository
+
+    db = tmp_path / "watchlist.db"
+    repo = SQLiteVoiceRepository(str(db))
+    vector = np.ones(192, dtype=np.float32)
+    repo.add(
+        VoiceWatchlistEntry(
+            "01",
+            "Jane Doe",
+            vector / np.linalg.norm(vector),
+        )
+    )
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(f"voice_watchlist:\n  db_path: {db}\n")
+
+    rc = cli_mod.main(["--config", str(cfg), "remove-voice", "01"])
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == "Removed"
+    assert repo.has("01") is False
+
+
+def test_enroll_voice_without_camera_env_vars(tmp_path, monkeypatch):
+    class FakeAnalyzer:
+        def embed(self, samples, sample_rate):
+            vector = np.ones(192, dtype=np.float32)
+            return VoiceEmbedding(
+                vector / np.linalg.norm(vector), 2.0, sample_rate
+            )
+
+    monkeypatch.delenv("EAST_DOOR_RTSP", raising=False)
+    monkeypatch.setattr(
+        "vigil.voice.analyzer.SpeechBrainVoiceAnalyzer",
+        lambda cfg: FakeAnalyzer(),
+    )
+    monkeypatch.setattr(
+        "vigil.voice.enrollment._load_wav",
+        lambda path: (np.zeros(32000, dtype=np.float32), 16000),
+    )
+
+    db = tmp_path / "watchlist.db"
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        "cameras:\n"
+        "  - id: east\n"
+        "    uri: ${EAST_DOOR_RTSP}\n"
+        f"voice_watchlist:\n  db_path: {db}\n"
+    )
+    rc = cli_mod.main([
+        "--config", str(cfg), "enroll-voice",
+        "--id", "01", "--name", "Jane Doe", "fake.wav",
+    ])
+    assert rc == 0
+
+
+def test_run_still_requires_env_vars(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("EAST_DOOR_RTSP", raising=False)
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        "cameras:\n"
+        "  - id: east\n"
+        "    uri: ${EAST_DOOR_RTSP}\n"
+    )
+    rc = cli_mod.main(["--config", str(cfg), "run"])
+    assert rc == 1
+    error = capsys.readouterr().err
+    assert "EAST_DOOR_RTSP" in error

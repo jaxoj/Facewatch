@@ -1,5 +1,7 @@
 # Vigil
 
+[![CI](https://github.com/USER/vigil/actions/workflows/ci.yml/badge.svg)](https://github.com/USER/vigil/actions/workflows/ci.yml)
+
 **On-premise, multi-modal biometric access monitoring for private facilities.**
 
 Vigil is a modular Python system that monitors network cameras, microphones, and
@@ -420,34 +422,27 @@ their originating source.
 ### Configure microphones / checkpoints
 
 A **checkpoint** binds a face camera to a microphone at the same physical
-location. This is what makes dual-biometric confirmation meaningful: the face
-seen at Door A can only be corroborated by a voice heard at Door A. There is no
-audio-visual attribution problem to solve.
+location. The face camera and microphone are correlated only for annotation:
+the face seen at Door A can be annotated by a voice heard at Door A.
 
 ```yaml
 checkpoints:
   - id: door-east
     camera_id: dc-door-east
     audio_device: "0"          # or "default", "plughw:1,0"
-    dual_window_s: 6.0
-    require_dual: true          # face alone does not alert at this checkpoint
+    correlation_window_s: 6.0  # annotation window; does not gate alerts
 
   - id: door-west
     camera_id: dc-door-west
     audio_device: "1"
-    dual_window_s: 6.0
-    require_dual: true
+    correlation_window_s: 6.0  # annotation window; does not gate alerts
 ```
 
 - `camera_id` must reference a configured camera id.
 - `audio_device` is passed to `sounddevice` (`"0"` = first device, `"default"`
   = system default, or a device name).
-- `dual_window_s` is how long a face match and a voice match remain associated.
-  Six seconds is a reasonable starting point at a door; longer windows combine
-  more evidence but also combine more distant events.
-- `require_dual: true` is the correct setting for **access-control doors**. It
-  means "a face alone is not sufficient evidence to alert." `false` (the
-  default) leaves the face pipeline publishing `kind="match"` alerts directly.
+- `correlation_window_s` is how close, by timestamp, a matching voice or face
+  must be to annotate the other modality. It never suppresses alerts.
 
 ### Add cameras on the command line
 
@@ -486,6 +481,42 @@ available (under `systemd`, in Docker, or with `opencv-python-headless`).
 Send `SIGINT` (`Ctrl+C`) or `SIGTERM`. Both are handled gracefully: sources are
 stopped, camera and voice worker threads are joined, and the alert dispatcher
 drains its queue (up to a bounded timeout) before exit.
+
+---
+
+## Run Modes
+
+| Flag pair | Effect |
+|---|---|
+| `--face / --no-face` | Enable or disable face recognition |
+| `--voice / --no-voice` | Enable or disable voice recognition |
+| `--thermal / --no-thermal` | Enable or disable thermal perimeter monitoring |
+
+All three flags default to the corresponding `enabled:` field in `config.yaml`.
+Passing a flag overrides the config for that run only.
+
+`--thermal` / `--no-thermal` are orthogonal to face and voice. Thermal can run
+with face disabled, voice disabled, or both enabled.
+
+Disabling a modality skips loading its model entirely. Face-only mode does not
+construct `SpeechBrainVoiceAnalyzer`; voice-only mode does not construct
+`InsightFaceAnalyzer`. Practically, a face-only deployment runs without the
+`voice` extra installed, and a voice-only deployment runs without InsightFace
+or onnxruntime.
+
+If all three are disabled, the process exits with an error because at least one
+subsystem must be enabled.
+
+```bash
+# Face-only, no voice model load, no microphone access
+vigil --config config.yaml run --face --no-voice --no-thermal
+
+# Voice-only at access-control doors
+vigil --config config.yaml run --no-face --voice --no-thermal
+
+# All three
+vigil --config config.yaml run --face --voice --thermal
+```
 
 ---
 
@@ -600,8 +631,7 @@ checkpoint microphone.
 | `id` | (required) | Checkpoint identifier |
 | `camera_id` | (required) | Must reference a configured camera |
 | `audio_device` | `"default"` | `sounddevice` device selector |
-| `dual_window_s` | `6.0` | Face+voice association window |
-| `require_dual` | `false` | Suppress face-only alerts at this checkpoint |
+| `correlation_window_s` | `6.0` | Cross-modal annotation window; does not gate alerts |
 
 ### Geofencing (`geofencing`)
 
@@ -647,14 +677,16 @@ and wiring it in `bootstrap.py` — no other code changes required.
 
 Webhook payload fields:
 
-- `kind` — `"match"`, `"dual"`, or `"perimeter"`
-- `camera_id`
-- `entry_id` — null for `perimeter`
-- `name` — null for `perimeter`
-- `face_score` — null for `perimeter`
-- `voice_score` — populated only for `kind="dual"`
-- `geofence_id` — populated if the triggering zone is configured
-- `timestamp`
+| Field | Type | Notes |
+|---|---|---|
+| `kind` | string | `"match"` \| `"voice"` \| `"perimeter"` |
+| `camera_id` | string | |
+| `entry_id` | string \| null | null for `perimeter` |
+| `name` | string \| null | null for `perimeter` |
+| `score` | float \| null | primary score (was `face_score`); null for `perimeter` |
+| `corroborating_score` | float \| null | populated only when the correlator annotated the alert |
+| `geofence_id` | string \| null | populated when a zone triggered |
+| `timestamp` | float | Unix epoch seconds |
 
 ### Rendering (`render`)
 
@@ -666,56 +698,24 @@ Webhook payload fields:
 
 ---
 
-## Dual-Biometric Confirmation
+## Cross-Modal Corroboration
 
-Dual-biometric confirmation is the operating mode for **access-control doors**.
-It is the difference between "this face looks like Jane" and "a person whose
-face matches Jane's embedding and whose voice matches Jane's embedding was at
-this door within six seconds."
+Face alerts publish immediately as `kind="match"` after geofence and cooldown
+checks. Voice alerts publish immediately as `kind="voice"` when the voice
+watchlist matches; voice alerts have no alert cooldown.
 
-### How it works
+`AlertCorrelator` keeps recent face and voice matches per checkpoint. If a match
+for the same `entry_id` appears in the other modality within
+`correlation_window_s`, it annotates the published alert with
+`corroborating_score`, using the other modality's score.
 
-At a checkpoint with `require_dual: true`:
+The correlator never suppresses an alert. A face match without a voice match
+still fires as `kind="match"` and carries `corroborating_score: null`.
 
-1. The face pipeline confirms a face match over `confirmation.min_hits` frames.
-2. Instead of publishing an alert, it hands the match to the **fusion
-   coordinator** (`vigil/fusion/coordinator.py`) with the frame, bbox, and
-   timestamp.
-3. Independently, the voice pipeline at the same checkpoint captures audio,
-   extracts an embedding, and — if the embedding matches the voice watchlist
-   above `voice_matching.threshold` — hands the voice match to the same
-   coordinator.
-4. The coordinator keeps a rolling window per checkpoint of face and voice
-   matches, keyed by `entry_id`. If the **same person** matches both within
-   `dual_window_s`, it fires a `kind="dual"` alert.
-5. Face-only and voice-only evidence are **discarded**, not alerted. A
-   different person's voice will not corroborate someone else's face.
-
-The cooldown from `confirmation.cooldown_s` applies to the dual alert, keyed
-on `(checkpoint, entry_id)`, so a person standing at a door does not fire a
-dual alert every six seconds.
-
-### What dual confirmation buys you
-
-- A photograph held up to the camera will not trigger an alert — there is no
-  matching voice.
-- A voice recording played near the microphone will not trigger an alert —
-  there is no matching face.
-- A person with a passing resemblance to an enrolled individual will not alert
-  on face similarity alone if their voice does not match.
-
-It does **not** prevent a sophisticated attacker from presenting both a
-photograph and a recording. It raises the cost of a casual spoof; it is not a
-liveness or anti-spoofing guarantee.
-
-### When to use it
-
-| Scenario | `require_dual` |
-| --- | --- |
-| Access-control door | `true` |
-| Reception / visitor entrance | `false` (face alone, human reviews) |
-| General area coverage | no checkpoint |
-| Perimeter thermal | no checkpoint (identity-free) |
+Corroboration is evidence strength for the reviewing guard, not an access-control
+enforcement mechanism. A face-only alert at a door carries
+`corroborating_score: null` and should be treated as weaker evidence than one
+that also carries a voice match.
 
 ---
 
@@ -1164,6 +1164,15 @@ renderers, and alert sinks. It does **not** require `torch`, `speechbrain`,
 To add a slow test, mark it `@pytest.mark.slow`; the default `pytest` run
 excludes the `slow` marker via `pyproject.toml`.
 
+### Continuous Integration
+
+Every push and pull request runs Ruff, `compileall`, and `pytest` on Ubuntu and
+Windows across Python 3.10, 3.11, and 3.12. The test suite requires no
+`torch`, `speechbrain`, `sounddevice`, `librosa`, or network access. CI mirrors
+this by not installing the `voice` extra.
+
+The workflow is defined in `.github/workflows/ci.yml`.
+
 ---
 
 ## Current Limitations
@@ -1183,9 +1192,11 @@ surveillance platform. Known limitations:
   photographs and recordings are not stored by Vigil.
 - No shipped threshold-calibration harness for face or voice; thresholds must
   be tuned independently of this project.
-- Dual-biometric confirmation is not a liveness or anti-spoofing guarantee. It
-  raises the cost of casual spoofing; it does not defeat a sophisticated
-  attacker.
+- Cross-modal annotation is not a liveness or anti-spoofing guarantee. A
+  photograph held to a camera and a recording played near a microphone each
+  produce their own alert, and the correlator will annotate them with a high
+  `corroborating_score` because their embeddings match. Annotation is evidence
+  for the reviewing guard, not proof of presence.
 - Thermal person detection is a heuristic (warm blob + aspect ratio). It works
   at a fixed perimeter at night; it will not work well in cluttered, varying-
   temperature scenes. Swap in a thermal-trained detector for production
@@ -1255,13 +1266,13 @@ remains a candidate for review, not an authorization.
 | Camera Infrastructure | Microphones and checkpoints documented; thermal camera row added |
 | Running | `vigil` console script everywhere; same signal handling |
 | Configuration | Every new section documented (`voice_analyzer`, `voice_matching`, `voice_watchlist`, `checkpoints`, `geofencing`, `thermal`) |
-| Dual-Biometric Confirmation | New section explaining checkpoint model, what it buys, what it doesn't |
+| Cross-Modal Corroboration | New section explaining annotation, confidence, and guard-review trade-offs |
 | Geofencing | New section with `alert_when_inside` semantics, foot-point rule, calibration |
 | Thermal Perimeter Monitoring | New section with calibration, alert payload, identity-free emphasis |
 | Performance | Adds voice-model sharing and thermal scaling notes |
 | Storage | Both tables (`watchlist`, `voice_watchlist`); voice is called out as biometric data |
-| Alerts | Payload fields updated for `kind`, `voice_score`, `geofence_id`; snapshot filename updated |
-| Extensibility | Protocol table extended with `AudioSource`, `VoiceAnalyzer`, `PersonDetector`, `VoiceRepository`, `VoiceMatcher`, `DualCoordinator`, `Geofence` |
+| Alerts | Payload fields updated for `kind`, `corroborating_score`, `geofence_id`; snapshot filename updated |
+| Extensibility | Protocol table extended with `AudioSource`, `VoiceAnalyzer`, `PersonDetector`, `VoiceRepository`, `VoiceMatcher`, `AlertCorrelator`, `Geofence` |
 | Project Structure | Reflects vertical-slice layout |
 | Testing | Covers every new module; slow-marker guidance added |
 | Limitations | Honest about dual-biometric being evidence, not proof; thermal heuristic; geofence foot-point approximation; no liveness |
