@@ -2,10 +2,13 @@
 
 A dedicated reader thread keeps only the newest frame, preventing inference
 workers from accumulating a backlog of stale video frames.
+
+Camera frame sources with reconnect and latest-frame semantics.
 """
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 
@@ -16,14 +19,24 @@ from facewatch.domain import Frame
 
 log = logging.getLogger(__name__)
 
+_FFMPEG_OPTIONS = "rtsp_transport;tcp|timeout;5000000"
+_FILE_SUFFIXES = (".mp4", ".avi", ".mkv", ".mov", ".webm", ".m4v", ".mpg", ".mpeg")
+
+
+def _configure_ffmpeg() -> None:
+    """Bound how long an RTSP read may block, and force TCP for corruption-free frames."""
+    os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", _FFMPEG_OPTIONS)
+
 
 class OpenCVStreamSource:
-    """RTSP/HTTP/file/webcam source with automatic reconnect and exponential backoff."""
-
-    def __init__(self, camera_id: str, uri: str, reconnect_min_s: float = 1.0, reconnect_max_s: float = 30.0):
+    def __init__(self, camera_id: str, uri: str,
+                 reconnect_min_s: float = 1.0, reconnect_max_s: float = 30.0,
+                 stall_timeout_s: float = 10.0):
+        _configure_ffmpeg()
         self.camera_id = camera_id
         self._uri = int(uri) if str(uri).isdigit() else uri
         self._min, self._max = reconnect_min_s, reconnect_max_s
+        self._stall = stall_timeout_s
         self._cond = threading.Condition()
         self._latest: Frame | None = None
         self._seq = self._read_seq = 0
@@ -60,17 +73,79 @@ class OpenCVStreamSource:
                 continue
             log.info("[%s] stream connected", self.camera_id)
             delay = self._min
-            while not self._stop.is_set():
-                ok, image = cap.read()
-                if not ok:
-                    log.warning("[%s] stream lost", self.camera_id)
-                    break
-                with self._cond:
-                    self._latest = Frame(self.camera_id, image, time.time())
-                    self._seq += 1
-                    self._cond.notify_all()
+            self._read_until_error(cap)
             cap.release()
 
+    def _read_until_error(self, cap) -> None:
+        while not self._stop.is_set():
+            if not self._safe_read(cap):
+                if not self._stop.is_set():
+                    log.warning("[%s] stream lost or stalled", self.camera_id)
+                return
 
-def create_source(cfg: CameraConfig) -> OpenCVStreamSource:
-    return OpenCVStreamSource(cfg.id, cfg.uri)
+    def _safe_read(self, cap) -> bool:
+        """Read one frame with a watchdog; returns False on error or stall."""
+        ok, img = self._run_read(cap)
+        if not ok:
+            return False
+        with self._cond:
+            self._latest = Frame(self.camera_id, img, time.time())
+            self._seq += 1
+            self._cond.notify_all()
+        return True
+
+    def _run_read(self, cap) -> tuple[bool, object]:
+        done = threading.Event()
+        out = {"ok": False, "frame": None}
+
+        def worker() -> None:
+            try:
+                out["ok"], out["frame"] = cap.read()
+            except Exception:
+                pass
+            finally:
+                done.set()
+
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+        if not done.wait(self._stall):
+            log.warning("[%s] read stalled for %.1fs", self.camera_id, self._stall)
+            return False, None
+        return out["ok"], out["frame"]
+
+
+class FileSource:
+    """Sequential video-file reader for tests and offline regression runs."""
+
+    def __init__(self, camera_id: str, path: str):
+        self.camera_id = camera_id
+        self._path = path
+        self._cap: cv2.VideoCapture | None = None
+        self._lock = threading.Lock()
+
+    def start(self) -> None:
+        self._cap = cv2.VideoCapture(self._path)
+        if not self._cap.isOpened():
+            raise RuntimeError(f"Cannot open video file: {self._path}")
+
+    def read(self, timeout: float = 1.0) -> Frame | None:
+        with self._lock:
+            if self._cap is None:
+                return None
+            ok, img = self._cap.read()
+            if not ok:
+                return None
+            return Frame(self.camera_id, img, time.time())
+
+    def stop(self) -> None:
+        with self._lock:
+            if self._cap is not None:
+                self._cap.release()
+                self._cap = None
+
+
+def create_source(cfg: CameraConfig):
+    uri = str(cfg.uri)
+    if uri.lower().endswith(_FILE_SUFFIXES):
+        return FileSource(cfg.id, uri)
+    return OpenCVStreamSource(cfg.id, uri)

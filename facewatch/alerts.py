@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import queue
+import re
 import threading
 import urllib.request
 from pathlib import Path
@@ -19,6 +20,10 @@ from facewatch.domain import Alert
 from facewatch.interfaces import AlertSink
 
 log = logging.getLogger(__name__)
+
+
+def _safe_name(s: str) -> str:
+    return re.sub(r"[^\w.-]", "_", s) or "_"
 
 
 class LogSink:
@@ -33,8 +38,13 @@ class SnapshotSink:
         self._dir.mkdir(parents=True, exist_ok=True)
 
     def send(self, alert: Alert) -> None:
-        name = f"{int(alert.timestamp * 1000)}_{alert.camera_id}_{alert.match.entry_id}.jpg"
-        cv2.imwrite(str(self._dir / name), alert.image)
+        name = (f"{int(alert.timestamp * 1000)}_"
+                f"{_safe_name(alert.camera_id)}_"
+                f"{_safe_name(alert.match.entry_id)}.jpg")
+        path = self._dir / name
+        ok = cv2.imwrite(str(path), alert.image)
+        if not ok:
+            raise RuntimeError(f"cv2.imwrite failed for {path}")
 
 
 class WebhookSink:
@@ -63,8 +73,6 @@ class CompositeSink:
 
 
 class AlertDispatcher:
-    """Queue + worker thread: slow sinks (webhooks, disk) can't stall inference."""
-
     def __init__(self, sink: AlertSink, max_queue: int = 100):
         self._sink = sink
         self._q: queue.Queue[Alert | None] = queue.Queue(max_queue)
@@ -80,8 +88,21 @@ class AlertDispatcher:
             log.error("Alert queue full, dropping alert for %s", alert.match.entry_id)
 
     def stop(self) -> None:
-        self._q.put(None)
+        try:
+            self._q.put_nowait(None)
+        except queue.Full:
+            try:
+                self._q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._q.put_nowait(None)
+            except queue.Full:
+                log.error("Unable to enqueue shutdown sentinel; worker may not stop")
         self._thread.join(timeout=5)
+        if self._thread.is_alive():
+            log.warning("Alert worker still alive after 5s; %d alerts lost",
+                        self._q.qsize())
 
     def _run(self) -> None:
         while (alert := self._q.get()) is not None:

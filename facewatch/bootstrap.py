@@ -25,10 +25,15 @@ def build_repository(cfg: AppConfig) -> SQLiteWatchlistRepository:
 def build_manager(cfg: AppConfig) -> CameraManager:
     cameras = [c for c in cfg.cameras if c.enabled]
     repo = build_repository(cfg)
-    matcher = WatchlistMatcher(repo, cfg.matching.threshold, cfg.matching.index)
+    matcher = WatchlistMatcher(
+        repo, cfg.matching.threshold, cfg.matching.index,
+        expected_model=cfg.analyzer.model_name,
+    )
     analyzer = InsightFaceAnalyzer(cfg.analyzer)
     dispatcher = AlertDispatcher(build_sink(cfg.alerts))
-    renderer = RedBoxRenderer()
+    renderer = RedBoxRenderer(
+        cfg.render.show_labels, cfg.render.thickness, cfg.render.show_unmatched,
+    )
     policy = ConfirmationPolicy(cfg.confirmation.min_hits)
 
     runtimes = []
@@ -37,7 +42,8 @@ def build_manager(cfg: AppConfig) -> CameraManager:
             camera_id=cam.id,
             analyzer=analyzer,
             matcher=matcher,
-            tracker=IoUTracker(cfg.tracking.iou_threshold, cfg.tracking.max_age, cfg.confirmation.window),
+            tracker=IoUTracker(cfg.tracking.iou_threshold, cfg.tracking.max_age,
+                               cfg.confirmation.window),
             policy=policy,
             cooldown=Cooldown(cfg.confirmation.cooldown_s),
             publisher=dispatcher,
