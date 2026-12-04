@@ -20,24 +20,38 @@ log = logging.getLogger(__name__)
 
 
 class WatchlistMatcher:
-    def __init__(self, repository: WatchlistRepository, threshold: float, index_kind: str = "auto"):
+    def __init__(self, repository: WatchlistRepository, threshold: float,
+                 index_kind: str = "auto", expected_model: str = ""):
         self._repo = repository
         self._threshold = threshold
         self._kind = index_kind
+        self._expected_model = expected_model
         self._lock = threading.RLock()
         self._entries: list = []
         self._index: VectorIndex | None = None
         self.reload()
 
+    def _compatible(self, entry) -> bool:
+        if not self._expected_model:
+            return True
+        if not entry.model:
+            log.warning("Entry %s (%s) has no model tag; cannot verify compatibility",
+                        entry.id, entry.name)
+            return True
+        if entry.model != self._expected_model:
+            log.error("Skipping %s (%s): enrolled with %r, configured model is %r",
+                      entry.id, entry.name, entry.model, self._expected_model)
+            return False
+        return True
+
     def reload(self) -> None:
-        entries = self._repo.list_all()
+        entries = [e for e in self._repo.list_all() if self._compatible(e)]
         matrix = (
             np.stack([e.embedding for e in entries])
-            if entries
-            else np.empty((0, EMBEDDING_DIM), np.float32)
+            if entries else np.empty((0, EMBEDDING_DIM), np.float32)
         )
         index = build_index(self._kind, matrix)
-        with self._lock:  # build outside the lock, swap atomically
+        with self._lock:
             self._entries, self._index = entries, index
         log.info("Watchlist loaded: %d entries", len(entries))
 
@@ -47,8 +61,6 @@ class WatchlistMatcher:
         with self._lock:
             entries, index = self._entries, self._index
         if index is None:
-            # reload() normally initializes this before use.  Guard it so a caller
-            # cannot dereference an uninitialized index during construction/shutdown.
             return [None] * len(embeddings)
         ids, scores = index.search(np.stack(embeddings))
         out: list[Match | None] = []

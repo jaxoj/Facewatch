@@ -30,6 +30,11 @@ alerts:
   snapshot_dir: data/alerts
   webhook_url: null
 
+render:
+  show_labels: true
+  thickness: 2
+  show_unmatched: false
+  
 cameras:
   - {id: gate-1, uri: "rtsp://user:pass@192.168.1.10/stream1", process_every_n: 2}
   - {id: lobby,  uri: "rtsp://user:pass@192.168.1.11/stream1"}

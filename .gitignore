@@ -1,5 +1,20 @@
-.pytest_cache   
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Biometric data and alert snapshots must never be committed.
 data/
+
+.venv/
 venv/
-config.yaml
-tests/pycache/
+env/
+
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

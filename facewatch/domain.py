@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 EMBEDDING_DIM = 512
+SCHEMA_VERSION = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +69,8 @@ class WatchlistEntry:
     name: str
     embedding: np.ndarray  # L2-normalised, float32
     meta: dict[str, Any] = field(default_factory=dict)
+    model: str = ""
+    schema_version: int = SCHEMA_VERSION
 
 
 @dataclass(frozen=True, slots=True)
