@@ -148,8 +148,9 @@ def test_pipeline_rejects_short_chunks_when_min_duration_exceeded():
     from vigil.config import VoiceAnalyzerConfig
     from vigil.voice.analyzer import SpeechBrainVoiceAnalyzer
 
-    # Use a real analyzer (not a stub) with default min_duration_s=1.0
-    analyzer = SpeechBrainVoiceAnalyzer(VoiceAnalyzerConfig(min_duration_s=1.0))
+    # Bypass heavyweight model loading; short clips are rejected before inference.
+    analyzer = SpeechBrainVoiceAnalyzer.__new__(SpeechBrainVoiceAnalyzer)
+    analyzer._cfg = VoiceAnalyzerConfig(min_duration_s=1.0)
     # 500ms of a synthetic tone — below the 1.0s minimum
     short_clip = np.sin(2 * np.pi * 440 * np.arange(8000) / 16000).astype(np.float32) * 0.3
     assert analyzer.embed(short_clip, 16000) is None, (
