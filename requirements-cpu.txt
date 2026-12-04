@@ -3,3 +3,6 @@ opencv-python>=4.8
 insightface>=0.7
 onnxruntime>=1.16
 pyyaml>=6.0
+sounddevice>=0.4        ; extra: audio capture
+speechbrain>=1.0        ; extra: voice embeddings (pulls torch, torchaudio)
+librosa>=0.10           ; extra: enrollment WAV I/O
