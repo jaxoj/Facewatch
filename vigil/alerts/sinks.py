@@ -25,13 +25,18 @@ class LogSink:
     def send(self, alert: Alert) -> None:
         if alert.match is not None:
             log.warning(
-                "MATCH kind=%s camera=%s person=%s(%s) face=%.3f voice=%s zone=%s",
+                "ALERT kind=%s camera=%s person=%s(%s) "
+                "score=%.3f corroborating=%s zone=%s",
                 alert.kind,
                 alert.camera_id,
                 alert.match.name,
                 alert.match.entry_id,
                 alert.match.score,
-                f"{alert.voice_score:.3f}" if alert.voice_score else "-",
+                (
+                    f"{alert.corroborating_score:.3f}"
+                    if alert.corroborating_score is not None
+                    else "-"
+                ),
                 alert.geofence_id or "-",
             )
         else:
@@ -49,6 +54,14 @@ class SnapshotSink:
         self._dir.mkdir(parents=True, exist_ok=True)
 
     def send(self, alert: Alert) -> None:
+        if alert.image is None:
+            log.warning(
+                "Skipping snapshot for %s alert without image (camera=%s, ts=%.1f)",
+                alert.kind,
+                alert.camera_id,
+                alert.timestamp,
+            )
+            return
         ident = (
             alert.match.entry_id
             if alert.match
@@ -82,18 +95,9 @@ class WebhookSink:
                 "camera_id": alert.camera_id,
                 "entry_id": alert.match.entry_id if alert.match else None,
                 "name": alert.match.name if alert.match else None,
-                "face_score": alert.match.score if alert.match else None,
-                "voice_score": alert.voice_score,
+                "score": alert.match.score if alert.match else None,
+                "corroborating_score": alert.corroborating_score,
                 "geofence_id": alert.geofence_id,
-                "timestamp": alert.timestamp,
-            }
-        ).encode()
-        body = json.dumps(
-            {
-                "camera_id": alert.camera_id,
-                "entry_id": alert.match.entry_id,
-                "name": alert.match.name,
-                "score": alert.match.score,
                 "timestamp": alert.timestamp,
             }
         ).encode()

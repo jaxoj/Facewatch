@@ -47,6 +47,7 @@ class DummyManager:
         voice_workers=None,
         thermal_workers=None,
         voice_matcher=None,
+        correlator=None,
     ):
         self.runtimes = runtimes
         self.dispatcher = dispatcher
@@ -56,6 +57,7 @@ class DummyManager:
         self.voice_workers = voice_workers or []
         self.thermal_workers = thermal_workers or []
         self.voice_matcher = voice_matcher
+        self._correlator = correlator
 
 
 def _patch_common(monkeypatch):
@@ -100,7 +102,7 @@ def test_build_manager_without_checkpoints_matches_legacy_signature(monkeypatch)
     assert manager.voice_matcher is None
 
 
-def test_build_manager_wires_coordinator_publisher(monkeypatch):
+def test_build_manager_wires_correlator(monkeypatch):
     _patch_common(monkeypatch)
     import vigil.bootstrap as bootstrap
 
@@ -110,16 +112,9 @@ def test_build_manager_wires_coordinator_publisher(monkeypatch):
         def __init__(self, sink):
             self.sink = sink
 
-    class DummyCoordinator:
-        def __init__(self, checkpoints, cooldown):
+    class DummyCorrelator:
+        def __init__(self, checkpoints, *args, **kwargs):
             coordinator_instances.append(self)
-            self._publisher = None
-
-        def bind_publisher(self, publisher):
-            self._publisher = publisher
-
-        def require_dual(self, checkpoint_id):
-            return True
 
     class DummyVoiceRepo(DummyRepository):
         pass
@@ -132,7 +127,7 @@ def test_build_manager_wires_coordinator_publisher(monkeypatch):
             pass
 
     monkeypatch.setattr(bootstrap, "AlertDispatcher", DummyDispatcher)
-    monkeypatch.setattr(bootstrap, "DualBiometricCoordinator", DummyCoordinator)
+    monkeypatch.setattr(bootstrap, "AlertCorrelator", DummyCorrelator)
     monkeypatch.setattr(bootstrap, "SQLiteVoiceRepository", DummyVoiceRepo)
     monkeypatch.setattr(bootstrap, "VoiceWatchlistMatcher", DummyVoiceMatcher)
     monkeypatch.setattr(bootstrap, "SpeechBrainVoiceAnalyzer", DummyVoiceAnalyzer)
@@ -151,7 +146,7 @@ def test_build_manager_wires_coordinator_publisher(monkeypatch):
     )
     manager = bootstrap.build_manager(cfg)
     coordinator = coordinator_instances[0]
-    assert coordinator._publisher is manager.dispatcher
+    assert manager._correlator is coordinator
 
 
 def test_build_manager_mic_source_constructed_before_pipeline(monkeypatch):
@@ -160,21 +155,15 @@ def test_build_manager_mic_source_constructed_before_pipeline(monkeypatch):
 
     instances = []
 
-    class DummyCoordinator:
-        def __init__(self, checkpoints, cooldown):
+    class DummyCorrelator:
+        def __init__(self, checkpoints, *args, **kwargs):
             pass
-
-        def bind_publisher(self, publisher):
-            pass
-
-        def require_dual(self, checkpoint_id):
-            return True
 
     class DummyMic:
         def __init__(self, *args, **kwargs):
             instances.append(self)
 
-    monkeypatch.setattr(bootstrap, "DualBiometricCoordinator", DummyCoordinator)
+    monkeypatch.setattr(bootstrap, "AlertCorrelator", DummyCorrelator)
     monkeypatch.setattr(bootstrap, "SQLiteVoiceRepository", DummyRepository)
     monkeypatch.setattr(bootstrap, "VoiceWatchlistMatcher", DummyFaceMatcher)
     monkeypatch.setattr(bootstrap, "SpeechBrainVoiceAnalyzer", DummyAnalyzer)
@@ -182,7 +171,7 @@ def test_build_manager_mic_source_constructed_before_pipeline(monkeypatch):
     monkeypatch.setattr(
         bootstrap,
         "VoicePipeline",
-        lambda checkpoint_id, source, *args: (
+        lambda checkpoint_id, camera_id, source, *args: (
             instances.append(("pipeline", source)) or object()
         ),
     )

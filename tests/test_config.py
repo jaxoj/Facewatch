@@ -53,3 +53,58 @@ def test_render_defaults():
     assert cfg.render.show_labels is True
     assert cfg.render.thickness == 2
     assert cfg.render.show_unmatched is False
+
+
+def test_require_dual_is_accepted_but_ignored():
+    cfg = AppConfig.from_dict({
+        "checkpoints": [{
+            "id": "cp",
+            "camera_id": "cam",
+            "audio_device": "default",
+            "require_dual": True,
+        }],
+        "cameras": [{"id": "cam", "uri": "test"}],
+    })
+    assert not hasattr(cfg.checkpoints[0], "require_dual")
+
+
+def test_dual_window_s_maps_to_correlation_window_s():
+    cfg = AppConfig.from_dict({
+        "checkpoints": [{
+            "id": "cp",
+            "camera_id": "cam",
+            "audio_device": "default",
+            "dual_window_s": 9,
+        }],
+        "cameras": [{"id": "cam", "uri": "test"}],
+    })
+    assert cfg.checkpoints[0].correlation_window_s == 9
+
+
+def test_all_subsystems_disabled_raises():
+    with pytest.raises(ConfigError, match="At least one subsystem"):
+        AppConfig.from_dict({
+            "analyzer": {"enabled": False},
+            "voice_analyzer": {"enabled": False},
+            "thermal": {"enabled": False},
+        })
+
+
+def test_voice_enabled_without_checkpoints_warns(caplog):
+    with caplog.at_level("WARNING"):
+        AppConfig.from_dict({"voice_analyzer": {"enabled": True}})
+    assert "voice will not run" in caplog.text
+
+
+def test_thermal_enabled_without_thermal_cameras_warns(caplog):
+    with caplog.at_level("WARNING"):
+        AppConfig.from_dict({
+            "thermal": {"enabled": True},
+            "cameras": [{"id": "cam", "uri": "test"}],
+            "checkpoints": [{
+                "id": "cp",
+                "camera_id": "cam",
+                "audio_device": "default",
+            }],
+        })
+    assert "no cameras are eligible" in caplog.text

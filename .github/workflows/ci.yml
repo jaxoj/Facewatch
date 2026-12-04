@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  # Allows manual runs from the Actions tab while iterating, including against a commit.
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          # There are no requirements-*.txt files; update this if deps move there.
+          cache-dependency-path: pyproject.toml
+      - name: Install ruff
+        run: python -m pip install --upgrade pip ruff
+      - name: Ruff
+        run: ruff check --select E,F,I,UP,B vigil tests
+
+  test:
+    name: Test (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.10', '3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install package and dev tools
+        # Deliberately omit voice, gpu, and faiss extras. Tests stub torch,
+        # speechbrain, sounddevice, and librosa at module boundaries; installing
+        # these adds ~2 GB and ~5 minutes per job without test coverage. If a
+        # future test genuinely needs torch, mark it @pytest.mark.slow and keep
+        # it out of this workflow. Never install the voice extra here.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev]'
+      - name: Compile
+        run: python -m compileall -q vigil tests
+      - name: Assert no stale imports
+        shell: bash
+        run: |
+          # Fail fast if any file still imports a symbol that was renamed or removed.
+          # Runs on both ubuntu-latest and windows-latest (Git Bash is preinstalled).
+          # Update this list when renaming symbols; do not delete entries.
+          set -e
+          if git grep -n 'DualBiometricCoordinator\|kind="dual"' -- 'vigil/**/*.py' 'tests/**/*.py'; then
+            echo "::error::Stale reference to a removed symbol. See output above."
+            exit 1
+          fi
+          echo "OK: no stale references"
+      - name: Test
+        # --timeout=60 is a hang guard: a test blocking longer is a bug, not
+        # slowness. pytest-timeout is installed via the dev extra.
+        # --maxfail=5 is enough signal to stop six matrix legs early instead of
+        # repeatedly running the full ~120-test suite after a broken branch.
+        run: pytest -q --maxfail=5 --timeout=60

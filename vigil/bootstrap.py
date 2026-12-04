@@ -13,7 +13,7 @@ from vigil.face.matcher import WatchlistMatcher
 from vigil.face.pipeline import CameraPipeline
 from vigil.face.renderer import RedBoxRenderer
 from vigil.face.tracking import IoUTracker
-from vigil.fusion.coordinator import DualBiometricCoordinator
+from vigil.fusion.coordinator import AlertCorrelator
 from vigil.geofence import GeofencePolicy
 from vigil.policy import ConfirmationPolicy, Cooldown
 from vigil.runtime.manager import CameraManager, CameraRuntime
@@ -33,36 +33,43 @@ def build_repository(cfg: AppConfig) -> SQLiteWatchlistRepository:
 
 def build_manager(cfg: AppConfig) -> CameraManager:
     cameras = [c for c in cfg.cameras if c.enabled]
-    face_repo = SQLiteWatchlistRepository(cfg.watchlist.db_path)
-    face_matcher = WatchlistMatcher(face_repo, cfg.matching.threshold,
-                                    cfg.matching.index,
-                                    expected_model=cfg.analyzer.model_name)
+    face_repo = None
+    face_matcher = None
+    if cfg.analyzer.enabled:
+        face_repo = SQLiteWatchlistRepository(cfg.watchlist.db_path)
+        face_matcher = WatchlistMatcher(
+            face_repo,
+            cfg.matching.threshold,
+            cfg.matching.index,
+            expected_model=cfg.analyzer.model_name,
+        )
 
     # --- Voice stack, only if checkpoints are configured ---
     checkpoints = {cp.id: cp for cp in cfg.checkpoints}
     voice_matcher = None
     voice_analyzer = None
-    dual_coord = None
-    if checkpoints:
+    correlator = None
+    if cfg.voice_analyzer.enabled and checkpoints:
         voice_repo = SQLiteVoiceRepository(cfg.voice_watchlist.db_path)
         voice_matcher = VoiceWatchlistMatcher(
             voice_repo, cfg.voice_matching.threshold, cfg.voice_matching.index,
             expected_model=cfg.voice_analyzer.model_name)
         voice_analyzer = SpeechBrainVoiceAnalyzer(cfg.voice_analyzer)
-        dual_coord = DualBiometricCoordinator(
-            checkpoints, Cooldown(cfg.confirmation.cooldown_s))
+    if (
+        cfg.analyzer.enabled
+        and cfg.voice_analyzer.enabled
+        and checkpoints
+    ):
+        correlator = AlertCorrelator(checkpoints)
 
     # --- Geofencing ---
     geofence = GeofencePolicy(cfg.geofencing) if cfg.geofencing.zones else None
 
-    analyzer = InsightFaceAnalyzer(cfg.analyzer)
+    analyzer = InsightFaceAnalyzer(cfg.analyzer) if cfg.analyzer.enabled else None
     dispatcher = AlertDispatcher(build_sink(cfg.alerts))
     renderer = RedBoxRenderer(cfg.render.show_labels, cfg.render.thickness,
                               cfg.render.show_unmatched)
     policy = ConfirmationPolicy(cfg.confirmation.min_hits)
-
-    if dual_coord is not None:
-        dual_coord.bind_publisher(dispatcher)
 
     cam_to_checkpoint = {cp.camera_id: cp.id for cp in cfg.checkpoints}
 
@@ -80,19 +87,20 @@ def build_manager(cfg: AppConfig) -> CameraManager:
             thermal_workers.append((ThermalSource(cam.id, cam.uri), tp))
             continue
 
-        pipeline = CameraPipeline(
-            camera_id=cam.id, analyzer=analyzer, matcher=face_matcher,
-            tracker=IoUTracker(cfg.tracking.iou_threshold, cfg.tracking.max_age,
-                               cfg.confirmation.window),
-            policy=policy, cooldown=Cooldown(cfg.confirmation.cooldown_s),
-            publisher=dispatcher, renderer=renderer,
-            process_every_n=cam.process_every_n,
-            geofence=geofence, coordinator=dual_coord,
-            checkpoint_id=cam_to_checkpoint.get(cam.id),
-        )
-        runtimes.append(CameraRuntime(create_source(cam), pipeline))
+        if cfg.analyzer.enabled:
+            pipeline = CameraPipeline(
+                camera_id=cam.id, analyzer=analyzer, matcher=face_matcher,
+                tracker=IoUTracker(cfg.tracking.iou_threshold, cfg.tracking.max_age,
+                                   cfg.confirmation.window),
+                policy=policy, cooldown=Cooldown(cfg.confirmation.cooldown_s),
+                publisher=dispatcher, renderer=renderer,
+                process_every_n=cam.process_every_n,
+                geofence=geofence, correlator=correlator,
+                checkpoint_id=cam_to_checkpoint.get(cam.id),
+            )
+            runtimes.append(CameraRuntime(create_source(cam), pipeline))
 
-    if checkpoints:
+    if cfg.voice_analyzer.enabled and checkpoints:
         for cp in cfg.checkpoints:
             mic = MicSource(
                 cp.id,
@@ -101,18 +109,27 @@ def build_manager(cfg: AppConfig) -> CameraManager:
             )
             pipeline = VoicePipeline(
                 cp.id,
+                cp.camera_id,
                 mic,
                 voice_analyzer,
                 voice_matcher,
-                dual_coord,
+                dispatcher,
+                correlator,
+                Cooldown(cfg.confirmation.cooldown_s),
             )
             voice_workers.append((
                 mic,
                 pipeline,
             ))
 
+    if not runtimes and not voice_workers and not thermal_workers:
+        raise ValueError(
+            "No subsystems are running; check your config and CLI flags"
+        )
+
     return CameraManager(runtimes, dispatcher, face_matcher, cfg.display,
                          cfg.reload_interval_s,
                          voice_workers=voice_workers,
                          thermal_workers=thermal_workers,
-                         voice_matcher=voice_matcher)
+                         voice_matcher=voice_matcher,
+                         correlator=correlator)

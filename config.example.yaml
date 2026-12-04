@@ -1,4 +1,5 @@
 analyzer:
+  enabled: true
   model_name: buffalo_l
   ctx_id: -1
 
@@ -11,9 +12,14 @@ confirmation:
   cooldown_s: 30
 
 voice_analyzer:
+  enabled: true
   model_name: speechbrain/spkrec-ecapa-voxceleb
   model_dir: data/models/ecapa
   device: cpu
+  sample_rate: 16000
+  min_duration_s: 1.0
+  max_duration_s: 6.0
+  vad_energy_db: -50.0
 
 voice_matching:
   threshold: 0.55
@@ -31,13 +37,11 @@ checkpoints:
   - id: door-east
     camera_id: dc-door-east
     audio_device: "0"
-    dual_window_s: 6.0
-    require_dual: true          # face alone is not enough at this door
+    correlation_window_s: 6.0   # window for cross-modal annotation; does not gate alerts
   - id: door-west
     camera_id: dc-door-west
     audio_device: "1"
-    dual_window_s: 6.0
-    require_dual: true
+    correlation_window_s: 6.0   # window for cross-modal annotation; does not gate alerts
 
 geofencing:
   zones:

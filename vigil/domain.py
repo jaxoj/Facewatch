@@ -160,14 +160,15 @@ class PersonDetection:
     track_id: int
     confidence: float
 
-# --- Alert is extended but stays backwards-compatible ---
 @dataclass(frozen=True, slots=True)
 class Alert:
+    """A published alert. Face alerts carry bbox and image; voice alerts may not."""
+
     camera_id: str
-    match: Match | None              # None for perimeter alerts
-    bbox: BBox
+    match: Match | None
+    bbox: BBox | None
     timestamp: float
-    image: np.ndarray
-    kind: str = "match"              # "match" | "dual" | "perimeter"
-    voice_score: float | None = None
+    image: np.ndarray | None
+    kind: str = "match"
+    corroborating_score: float | None = None
     geofence_id: str | None = None

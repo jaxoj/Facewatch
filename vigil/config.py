@@ -1,6 +1,7 @@
 """Typed configuration loaded from YAML, validated once at startup."""
 from __future__ import annotations
 
+import logging
 import os
 import re
 from dataclasses import dataclass, field, fields
@@ -8,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+log = logging.getLogger(__name__)
 
 
 class ConfigError(ValueError):
@@ -17,18 +20,33 @@ class ConfigError(ValueError):
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
-def _expand_env(text: str) -> str:
+def _expand_env(text: str, *, strict: bool = True) -> str:
     def repl(m: re.Match) -> str:
         name = m.group(1)
         value = os.environ.get(name)
         if value is None:
-            raise ConfigError(f"Environment variable ${{{name}}} is not set")
+            if strict:
+                raise ConfigError(f"Environment variable ${{{name}}} is not set")
+            return ""
         return value
     return _ENV_PATTERN.sub(repl, text)
 
 
 def _build(cls, data: dict[str, Any] | None):
     data = data or {}
+    if cls is CheckpointConfig:
+        data = dict(data)
+        if "dual_window_s" in data:
+            data["correlation_window_s"] = data.pop("dual_window_s")
+            log.warning(
+                "dual_window_s is deprecated; use correlation_window_s"
+            )
+        if "require_dual" in data:
+            data.pop("require_dual")
+            log.warning(
+                "require_dual is deprecated and ignored; "
+                "face alerts now fire independently"
+            )
     unknown = set(data) - {f.name for f in fields(cls)}
     if unknown:
         raise ConfigError(f"Unknown keys for {cls.__name__}: {sorted(unknown)}")
@@ -41,6 +59,7 @@ def _build(cls, data: dict[str, Any] | None):
 @dataclass
 class AnalyzerConfig:
     model_name: str = "buffalo_l"
+    enabled: bool = True
     det_size: tuple[int, int] = (640, 640)
     ctx_id: int = 0
     min_det_score: float = 0.6
@@ -99,6 +118,7 @@ class CameraConfig:
 @dataclass
 class VoiceAnalyzerConfig:
     model_name: str = "speechbrain/spkrec-ecapa-voxceleb"
+    enabled: bool = True
     model_dir: str = "data/models/ecapa"
     device: str = "cpu"
     sample_rate: int = 16000
@@ -120,9 +140,7 @@ class CheckpointConfig:
     id: str
     camera_id: str              # must match a CameraConfig.id
     audio_device: str           # "0", "default", or ALSA/CoreAudio device name
-    dual_window_s: float = 6.0
-    require_dual: bool = False  # if True, face alerts are suppressed for this camera
-    #   unless accompanied by a voice match within dual_window_s
+    correlation_window_s: float = 6.0
 
 @dataclass
 class GeofenceConfig:
@@ -252,8 +270,10 @@ class AppConfig:
             if cp.camera_id not in cam_ids:
                 raise ConfigError(
                     f"checkpoint {cp.id!r} refers to unknown camera {cp.camera_id!r}")
-            if cp.dual_window_s <= 0:
-                raise ConfigError("checkpoint.dual_window_s must be > 0")
+            if cp.correlation_window_s <= 0:
+                raise ConfigError(
+                    "checkpoint.correlation_window_s must be > 0"
+                )
         for z in self.geofencing.zones:
             if len(z.get("polygon", [])) < 3:
                 raise ConfigError(f"geofence {z.get('id')!r} needs ≥3 vertices")
@@ -263,12 +283,37 @@ class AppConfig:
             raise ConfigError("voice_matching.threshold must be within [0,1]")
         if self.thermal.min_blob_px >= self.thermal.max_blob_px:
             raise ConfigError("thermal.min_blob_px must be < thermal.max_blob_px")
+        if not (
+            self.analyzer.enabled
+            or self.voice_analyzer.enabled
+            or self.thermal.enabled
+        ):
+            raise ConfigError("At least one subsystem must be enabled")
+        if self.voice_analyzer.enabled and not self.checkpoints:
+            log.warning(
+                "voice is enabled but no checkpoints are configured; "
+                "voice will not run"
+            )
+        checkpoint_cameras = {cp.camera_id for cp in self.checkpoints}
+        if self.thermal.enabled and not any(
+            camera.id not in checkpoint_cameras for camera in self.cameras
+        ):
+            log.warning(
+                "thermal is enabled but no cameras are eligible "
+                "for thermal processing"
+            )
 
 
-def load_config(path: str | Path | None = None) -> AppConfig:
+def load_config(
+    path: str | Path | None = None, *, strict: bool = True
+) -> AppConfig:
     if path is None:
         return AppConfig.from_dict({})
-    text = _expand_env(Path(path).read_text())
+    text = _expand_env(Path(path).read_text(), strict=strict)
     raw = yaml.safe_load(text)
+    if not strict and isinstance(raw, dict):
+        watchlist = raw.get("watchlist")
+        if isinstance(watchlist, dict) and watchlist.get("db_path") is None:
+            raise ConfigError("Environment variable for watchlist.db_path is not set")
     return AppConfig.from_dict(raw)
 
