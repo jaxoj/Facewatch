@@ -1,6 +1,6 @@
 import pytest
 
-from facewatch.config import AppConfig, ConfigError, load_config
+from vigil.config import AppConfig, ConfigError, load_config
 
 
 def test_env_substitution(monkeypatch, tmp_path):

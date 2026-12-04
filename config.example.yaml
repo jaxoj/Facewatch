@@ -1,40 +1,57 @@
-log_level: INFO
-display: true               # show annotated windows (needs a desktop session)
-reload_interval_s: 60       # re-read the watchlist DB so enrollments apply live
-
 analyzer:
   model_name: buffalo_l
-  det_size: [640, 640]
-  ctx_id: 0                 # GPU index, -1 for CPU
-  min_det_score: 0.6
-  min_face_px: 40           # ignore tiny faces, they match badly
+  ctx_id: -1
 
 matching:
-  threshold: 0.45           # cosine similarity; tune on your own data
-  index: auto               # auto | faiss | numpy
-
-tracking:
-  iou_threshold: 0.3
-  max_age: 15
+  threshold: 0.45
 
 confirmation:
-  window: 5                 # look at the last N frames of a track
-  min_hits: 3               # same person in at least M of them
-  cooldown_s: 30            # per camera + person, avoids alert spam
+  window: 5
+  min_hits: 3
+  cooldown_s: 30
 
-watchlist:
-  db_path: data/watchlist.db
+voice_analyzer:
+  model_name: speechbrain/spkrec-ecapa-voxceleb
+  model_dir: data/models/ecapa
+  device: cpu
 
-alerts:
-  log: true
-  snapshot_dir: data/alerts
-  webhook_url: null
+voice_matching:
+  threshold: 0.55
 
-render:
-  show_labels: true
-  thickness: 2
-  show_unmatched: false
-  
 cameras:
-  - {id: gate-1, uri: "rtsp://user:pass@192.168.1.10/stream1", process_every_n: 2}
-  - {id: lobby,  uri: "rtsp://user:pass@192.168.1.11/stream1"}
+  - id: dc-door-east
+    uri: "${EAST_DOOR_RTSP}"
+  - id: dc-door-west
+    uri: "${WEST_DOOR_RTSP}"
+  - id: perimeter-north
+    uri: "${NORTH_THERMAL_RTSP}"
+    process_every_n: 2
+
+checkpoints:
+  - id: door-east
+    camera_id: dc-door-east
+    audio_device: "0"
+    dual_window_s: 6.0
+    require_dual: true          # face alone is not enough at this door
+  - id: door-west
+    camera_id: dc-door-west
+    audio_device: "1"
+    dual_window_s: 6.0
+    require_dual: true
+
+geofencing:
+  zones:
+    - id: server-hall
+      camera_id: dc-door-east
+      restricted: true
+      polygon: [[0.15, 0.55], [0.85, 0.55], [0.85, 1.0], [0.15, 1.0]]
+    - id: perimeter-fence
+      camera_id: perimeter-north
+      restricted: true
+      polygon: [[0.05, 0.45], [0.95, 0.45], [0.95, 0.98], [0.05, 0.98]]
+
+thermal:
+  enabled: true
+  threshold_c: 30.0
+  min_blob_px: 600
+  max_blob_px: 150000

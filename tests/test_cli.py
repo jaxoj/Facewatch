@@ -1,6 +1,6 @@
 import pytest
 
-from facewatch.cli import main
+from vigil.cli import main
 
 
 def test_config_error_returns_1(tmp_path):
@@ -20,8 +20,8 @@ def test_enroll_existing_id_returns_1(tmp_path, monkeypatch):
     cv2 = pytest.importorskip("cv2")
     import numpy as np
 
-    from facewatch.domain import WatchlistEntry
-    from facewatch.repository import SQLiteWatchlistRepository
+    from vigil.domain import WatchlistEntry
+    from vigil.storage.sqlite import SQLiteWatchlistRepository
 
     # Replace the real analyzer with a stub so no InsightFace model download
     # is attempted. The duplicate-id check happens in Enroller.enroll() before
@@ -32,7 +32,7 @@ def test_enroll_existing_id_returns_1(tmp_path, monkeypatch):
         def analyze(self, _image):
             raise AssertionError("analyzer should not be called for a duplicate id")
 
-    import facewatch.analysis as analysis_mod
+    import vigil.face.analyzer as analysis_mod
     monkeypatch.setattr(analysis_mod, "InsightFaceAnalyzer", _StubAnalyzer)
 
     db = tmp_path / "w.db"
